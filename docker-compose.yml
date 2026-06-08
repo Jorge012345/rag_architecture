@@ -1,0 +1,63 @@
+# =============================================================================
+# docker-compose.yml — RAG Backend Service
+#
+# A SINGLE service is correct here: `ChromaVectorStoreAdapter` wraps Chroma's
+# `PersistentClient` (see app/infrastructure/vector_store/chroma_adapter.py),
+# i.e. an embedded, file-backed vector store — not a remote Chroma server.
+# There is nothing for a second `chromadb` container to do; persistence is
+# achieved purely through a bind-mounted host directory.
+#
+# Provider configuration (which AI vendor, API keys, model names) is supplied
+# entirely through `.env` via `env_file` below — exactly like running the app
+# locally. Swapping providers means editing `.env` and restarting the
+# container; this compose file and the image never change.
+# =============================================================================
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rag-backend:latest
+    container_name: rag-backend-api
+    ports:
+      - "8000:8000"
+
+    # Single source of truth for provider selection, API keys, model names,
+    # chunking/retrieval parameters — identical to local `uvicorn` runs.
+    # Copy `.env.example` to `.env` and fill in real values before starting.
+    env_file:
+      - .env
+
+    environment:
+      # Override the on-disk paths to live *inside* the container's `/app`
+      # working directory. The host-side persistence is provided by the
+      # bind mounts below — these two must point at the mount targets so
+      # that what the app writes is exactly what lands on the host.
+      CHROMA_PERSIST_DIRECTORY: /app/data/chroma
+      UPLOAD_DIRECTORY: /app/data/uploads
+
+    volumes:
+      # Chroma persistence: the embedded PersistentClient writes its on-disk
+      # index/database here. Bind-mounting to the host's `./data/chroma`
+      # means your knowledge base survives container rebuilds/recreations.
+      - ./data/chroma:/app/data/chroma
+      # Uploaded source documents (PDF/TXT/Markdown) written by the ingestion
+      # endpoint before being chunked/embedded — persisted the same way.
+      - ./data/uploads:/app/data/uploads
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+# No named volumes/networks needed: a single service with host bind mounts is
+# the simplest setup that satisfies persistence requirements. If you later
+# split out a remote Chroma server or add other services (e.g. a frontend,
+# a task queue), add them here — `ChromaVectorStoreAdapter` would need to be
+# replaced by an HTTP-client adapter behind the same `VectorStorePort`, but
+# nothing in `application/` or `domain/` would change.
